@@ -26,13 +26,15 @@ from __future__ import annotations
 
 import hmac
 from calendar import monthrange
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import streamlit as st
 
 import api_loader
 import comisiones_ajuste
+import comisiones_asignacion
 import comisiones_bono
 import comisiones_data
 import commissions
@@ -403,12 +405,35 @@ if seccion == _SECCIONES[0]:
                     f"El cálculo del mes corriente sigue siendo válido."
                 )
 
+            # ----- Asignaciones manuales guardadas de este período -----
+            # Si el período ya se guardó con cobranzas Sin asignar asignadas
+            # a mano, se precargan: recalcular y sobreescribir sin ellas
+            # guardaría un número menor al que se pagó. Si no se pueden leer,
+            # se bloquea el guardado (borraría las que hay).
+            asig, asig_problemas, asig_error = {}, [], None
+            try:
+                guardadas = gsheets.read_asignaciones_manuales(
+                    dict(st.secrets["gsheets"]), periodo_label
+                )
+                asig, asig_problemas = comisiones_asignacion.conciliar_guardadas(
+                    resultado["cobranzas"], guardadas,
+                    comisiones_asignacion.vendedores_asignables(
+                        resultado["mapa_clientes"]
+                    ),
+                )
+            except Exception as e:  # noqa: BLE001 — se muestra y bloquea guardar
+                asig_error = str(e)
+
             st.session_state["resultado"] = {
                 **resultado,
                 "periodo_label": periodo_label,
                 "ajuste": ajuste,
                 "ajuste_msg": ajuste_msg,
                 "prev_label": prev_label,
+                "asignaciones": asig,
+                "asignaciones_problemas": asig_problemas,
+                "asignaciones_error": asig_error,
+                "calc_id": datetime.now().isoformat(),
             }
         except Exception as e:  # noqa: BLE001 — visibilidad de errores
             st.error(f"Error al calcular: {e}")
@@ -424,10 +449,63 @@ if seccion == _SECCIONES[0]:
             f"**{periodo_label}**. Tocá Calcular para refrescar."
         )
     else:
-        # ---------- KPIs ----------
-        resumen = res["resumen"]
+        # ---------- Asignaciones manuales (Sin asignar → vendedor) ----------
+        # Único punto donde se aplican: de acá para abajo KPIs, tabla, ajuste,
+        # xlsx y guardado ven las cobranzas y el resumen YA asignados.
         ventas = res["ventas"]
-        cobranzas = res["cobranzas"]
+        cobranzas_orig = res["cobranzas"]
+        asignables = comisiones_asignacion.vendedores_asignables(
+            res["mapa_clientes"]
+        )
+        asignaciones = res.get("asignaciones") or {}
+        if asignaciones:
+            try:
+                cobranzas = comisiones_asignacion.aplicar_asignaciones(
+                    cobranzas_orig, asignaciones, asignables
+                )
+            except ValueError as e:
+                st.error(
+                    f"No se pudieron aplicar las asignaciones manuales: {e} "
+                    "Tocá **Calcular comisiones** de nuevo."
+                )
+                st.stop()
+            resumen = commissions.compute_commissions(ventas, cobranzas)
+        else:
+            cobranzas = cobranzas_orig
+            resumen = res["resumen"]
+        filas_asignadas = comisiones_asignacion.asignaciones_aplicadas(cobranzas)
+
+        if res.get("asignaciones_error"):
+            st.error(
+                "No se pudieron leer las asignaciones manuales guardadas de "
+                f"este período ({res['asignaciones_error']}). El guardado en "
+                "histórico queda bloqueado para no borrarlas. Tocá **Calcular "
+                "comisiones** de nuevo."
+            )
+        if res.get("asignaciones_problemas"):
+            st.warning(
+                "Hay asignaciones manuales guardadas que **no se aplicaron**:\n\n"
+                + "\n".join(
+                    f"- {p['numero']} → "
+                    f"{vendedores.nombre_por_email(p['vendedor'])} "
+                    f"(${p['importe_guardado']:,.2f}): {p['motivo']}"
+                    for p in res["asignaciones_problemas"]
+                )
+            )
+        if filas_asignadas:
+            st.info(
+                "**Cobranzas Sin asignar asignadas a mano** (ya incluidas en "
+                "los números de abajo):\n\n"
+                + "\n".join(
+                    f"- {f['numero']} · {f['razon_social']} · "
+                    f"${f['importe']:,.2f} → "
+                    f"**{vendedores.nombre_por_email(f['vendedor'])}**"
+                    for f in filas_asignadas
+                ),
+                icon="✍️",
+            )
+
+        # ---------- KPIs ----------
         ajuste = res.get("ajuste")
         ajuste_msg = res.get("ajuste_msg")
         prev_label = res.get("prev_label", "")
@@ -659,22 +737,70 @@ if seccion == _SECCIONES[0]:
                 for v, m in bruto_inv.items():
                     st.write(f"  - `{v}`: ${m:,.2f}")
 
-            # Cobranzas huérfanas
-            huer = cobranzas["huerfanas_sin_asignar"]
+            # Cobranzas huérfanas (se listan TODAS las del período, también
+            # las ya asignadas, para poder cambiar o deshacer la asignación).
+            huer = cobranzas_orig["huerfanas_sin_asignar"]
+            n_quedan = len(cobranzas["huerfanas_sin_asignar"])
             st.markdown(
                 f"**Cobranzas con RUT inexistente → Sin asignar, no comisionan "
-                f"({len(huer)})**"
+                f"({n_quedan})**"
+                + (
+                    f" · {len(huer) - n_quedan} asignada(s) a mano"
+                    if len(huer) != n_quedan else ""
+                )
             )
             if huer:
+                # Etiqueta legible → email (clave real de por_vend). Si dos
+                # emails dieran el mismo nombre, se usa el email.
+                _nombres = [vendedores.nombre_por_email(v) for v in asignables]
+                _label_a_email = {
+                    (n if _nombres.count(n) == 1 else v): v
+                    for n, v in zip(_nombres, asignables)
+                }
+                _email_a_label = {v: k for k, v in _label_a_email.items()}
+                _sa = commissions.SIN_ASIGNAR
                 df_huer = pd.DataFrame(
                     huer,
                     columns=["RUT", "Razón social", "Número", "Importe", "Fecha"],
                 )
-                st.dataframe(
-                    df_huer.style.format({"Importe": "{:,.2f}"}),
-                    use_container_width=True,
-                    hide_index=True,
+                df_huer["Número"] = df_huer["Número"].astype(str)
+                df_huer["Asignar a"] = [
+                    _email_a_label.get(asignaciones.get(n, ""), _sa)
+                    for n in df_huer["Número"]
+                ]
+                st.caption(
+                    "Opcional: elegí un vendedor en **Asignar a** y tocá "
+                    "**Aplicar asignaciones**. La cobranza pasa a su cobranza "
+                    "del mes y se recalcula su comisión por tramos. Queda "
+                    "registrada al **Guardar en histórico**."
                 )
+                with st.form(f"form_asig_{res.get('calc_id', '')}"):
+                    df_edit = st.data_editor(
+                        df_huer,
+                        use_container_width=True,
+                        hide_index=True,
+                        disabled=["RUT", "Razón social", "Número", "Importe", "Fecha"],
+                        column_config={
+                            "Importe": st.column_config.NumberColumn(
+                                "Importe", format="localized"
+                            ),
+                            "Asignar a": st.column_config.SelectboxColumn(
+                                "Asignar a",
+                                options=[_sa] + list(_label_a_email),
+                                required=True,
+                            ),
+                        },
+                        key=f"ed_asig_{res.get('calc_id', '')}",
+                    )
+                    _aplicar = st.form_submit_button("Aplicar asignaciones")
+                if _aplicar:
+                    nuevas = {
+                        str(r["Número"]): _label_a_email[r["Asignar a"]]
+                        for _, r in df_edit.iterrows()
+                        if r["Asignar a"] in _label_a_email
+                    }
+                    st.session_state["resultado"]["asignaciones"] = nuevas
+                    st.rerun()
 
             # Cobranzas descartadas
             desc = cobranzas["descartadas_sin_vendedor"]
@@ -811,7 +937,13 @@ if seccion == _SECCIONES[0]:
                 key="btn_guardar",
                 use_container_width=True,
             )
-        if _do_guardar:
+        if _do_guardar and res.get("asignaciones_error"):
+            st.error(
+                "No se guardó: no se pudieron leer las asignaciones manuales "
+                "guardadas de este período. Tocá **Calcular comisiones** de "
+                "nuevo."
+            )
+        elif _do_guardar:
             # El guardado tarda (2 escrituras al Sheet, y con ajuste además
             # un pull a la API de M-1). Sin feedback visible parece que el
             # botón no hizo nada: st.status muestra en qué paso va.
@@ -827,6 +959,15 @@ if seccion == _SECCIONES[0]:
                         f"Paso 1 de {_pasos} · Conectando a Google Sheets…"
                     )
                     secrets_g = dict(st.secrets["gsheets"])
+
+                    # Asignaciones manuales de M-1: se leen ANTES de escribir
+                    # nada, porque el paso 3 reescribe el snapshot de M-1 y sin
+                    # ellas las borraría. Si falla la lectura, no se escribe.
+                    asig_prev_guardadas = []
+                    if ajuste is not None:
+                        asig_prev_guardadas = gsheets.read_asignaciones_manuales(
+                            secrets_g, prev_label
+                        )
 
                     # 1. Guardar agregados en `historico` (con o sin ajuste).
                     # Si hay ajuste, persistimos la comisión total final
@@ -866,11 +1007,20 @@ if seccion == _SECCIONES[0]:
                     stats_c = gsheets.write_cobranzas_periodo(
                         secrets_g, periodo_label, cobranzas_filas
                     )
+                    # 2b. Registro de las asignaciones manuales del período
+                    # (reemplaza las anteriores; vacío = no queda ninguna).
+                    stats_a = gsheets.write_asignaciones_manuales(
+                        secrets_g, periodo_label, filas_asignadas,
+                        fecha_asignacion=datetime.now(
+                            ZoneInfo("America/Montevideo")
+                        ).strftime("%Y-%m-%d %H:%M"),
+                    )
 
                     # 3. Si hubo ajuste, actualizar snapshot de M-1 con
                     # las cobranzas API actuales (incluye las tardías),
                     # para que la próxima vez no se re-detecten.
                     cobranzas_prev_filas = []
+                    asig_prev_probl = []
                     if ajuste is not None:
                         prev_y_, prev_m_ = _periodo_anterior(sel_y, sel_m)
                         prev_desde_, prev_hasta_ = _rango_mes(prev_y_, prev_m_)
@@ -888,6 +1038,23 @@ if seccion == _SECCIONES[0]:
                             session_p, prev_desde_, prev_hasta_,
                             res["mapa_clientes"],
                         )
+                        # Re-aplicar las asignaciones manuales de M-1 para que
+                        # el snapshot las conserve con su vendedor.
+                        asig_prev, asig_prev_probl = (
+                            comisiones_asignacion.conciliar_guardadas(
+                                cobr_prev, asig_prev_guardadas,
+                                comisiones_asignacion.vendedores_asignables(
+                                    res["mapa_clientes"]
+                                ),
+                            )
+                        )
+                        if asig_prev:
+                            cobr_prev = comisiones_asignacion.aplicar_asignaciones(
+                                cobr_prev, asig_prev,
+                                comisiones_asignacion.vendedores_asignables(
+                                    res["mapa_clientes"]
+                                ),
+                            )
                         cobranzas_prev_filas = comisiones_ajuste.cobranzas_para_persistir(
                             cobr_prev
                         )
@@ -905,12 +1072,21 @@ if seccion == _SECCIONES[0]:
                         f"OK. Período {periodo_label}: agregadas "
                         f"{stats['filas_agregadas']} fila(s), reemplazadas "
                         f"{stats['filas_eliminadas']}. Cobranzas guardadas: "
-                        f"{stats_c['filas_agregadas']}."
+                        f"{stats_c['filas_agregadas']}. Asignaciones manuales: "
+                        f"{stats_a['filas_agregadas']}."
                     )
                     if cobranzas_prev_filas:
                         msg += (
                             f" Snapshot de {prev_label} actualizado con "
                             f"{len(cobranzas_prev_filas)} cobranzas."
+                        )
+                    if asig_prev_probl:
+                        msg += (
+                            f" OJO: {len(asig_prev_probl)} asignación(es) "
+                            f"manual(es) de {prev_label} no se re-aplicaron al "
+                            "snapshot (ya no figuran como Sin asignar o "
+                            "cambió el importe): "
+                            + ", ".join(p["numero"] for p in asig_prev_probl)
                         )
                     _resultado = ("ok", msg)
                     _status.update(

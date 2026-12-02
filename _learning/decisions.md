@@ -2430,3 +2430,30 @@ Hipótesis: dieron de baja el usuario de Jésica en el medio. A verificar.
 - No hay clientes con vendedor 232 en el maestro (verificado: 0 en clientes y
   proveedores). Lo "de Jésica" venía de quién cargaba la orden, así que no hay
   ninguna ficha que reasignar.
+
+## 2026-12-02 — Comisiones: asignación manual de cobranzas "Sin asignar"
+
+**Decisión (Mariano):** cada cobranza con RUT inexistente ("Sin asignar") se
+puede asignar **a mano, una por una y de forma opcional**, a un vendedor. Al
+asignarla se recalcula la liquidación de ese vendedor (por tramos, como
+cualquier cobranza) y queda en el histórico. Enmienda la regla del 2026-11-02:
+el default sigue siendo "Sin asignar, no comisiona"; solo cambia si alguien lo
+decide explícitamente.
+
+**Implementación:**
+- `comisiones_asignacion.py` (módulo nuevo, puro): mueve la cobranza de
+  `huerfanas_sin_asignar` a `por_vend`/`detalle` con `asignacion="manual"` y la
+  app recalcula con `commissions.compute_commissions`. `commissions.py` y
+  `comisiones_data.py` sin cambios.
+- Solo se puede elegir un vendedor con cartera (valores del mapa de clientes,
+  sin cuentas OP). Nunca texto libre: una clave desconocida inventa una fila
+  con sueldo fijo (misma trampa que `SIN_ASIGNAR`).
+- Registro por operación en la tab `asignaciones_manuales` (clave: período +
+  número de cobranza, no RUT). Se escribe al **Guardar en histórico**,
+  reemplazando las del período. Al recalcular un período se precargan; si la
+  cobranza ya no está o cambió el importe, se muestra y no se aplica.
+- El paso 3 del guardado (reescribe el snapshot de M-1) re-aplica las
+  asignaciones guardadas de M-1; si no, las borraría del snapshot un mes después.
+
+**Fuera de alcance:** las "tardías sin asignar" del ajuste retroactivo y las
+cobranzas de clientes sin vendedor siguen sin poder asignarse.

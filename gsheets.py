@@ -218,6 +218,22 @@ COBRANZAS_PAGADAS_COLUMNS = [
     "importe",
 ]
 
+# Asignaciones manuales de cobranzas "Sin asignar" a un vendedor (decisión
+# 2026-12-02). Una fila por (periodo, numero). Se reemplaza el período entero
+# al guardar la liquidación. Se escribe RAW: con USER_ENTERED el Sheet le come
+# el cero inicial al RUT.
+TAB_ASIGNACIONES_MANUALES = "asignaciones_manuales"
+ASIGNACIONES_MANUALES_COLUMNS = [
+    "periodo",
+    "numero",
+    "vendedor",
+    "rut_cliente",
+    "razon_social",
+    "fecha_cobranza",
+    "importe",
+    "fecha_asignacion",
+]
+
 
 # =====================================================================
 # Auth & cliente
@@ -614,6 +630,90 @@ def write_cobranzas_periodo(
         "filas_eliminadas": len(rows_periodo_existente),
         "total_filas_periodo": len(nuevas_filas),
     }
+
+
+def read_asignaciones_manuales(
+    gsheets_section: dict, periodo: str
+) -> list[dict]:
+    """Asignaciones manuales guardadas para un período (lista de dicts con
+    `ASIGNACIONES_MANUALES_COLUMNS`). Vacía si la tab no existe todavía."""
+    sh = _open_sheet(gsheets_section)
+    ws = _ensure_worksheet(
+        sh, TAB_ASIGNACIONES_MANUALES, cols=len(ASIGNACIONES_MANUALES_COLUMNS)
+    )
+    # Sin formato: el importe vuelve como número y no depende del locale
+    # de la planilla (una coma decimal rompería el parseo).
+    rows = ws.get_all_values(value_render_option="UNFORMATTED_VALUE")
+    if not rows or all(c in ("", None) for c in rows[0]):
+        return []
+    if rows[0] != ASIGNACIONES_MANUALES_COLUMNS:
+        raise GsheetsError(
+            f"Encabezados inesperados en tab '{TAB_ASIGNACIONES_MANUALES}'. "
+            f"Esperaba {ASIGNACIONES_MANUALES_COLUMNS}, encontró {rows[0]}."
+        )
+    out = []
+    for r in rows[1:]:
+        r = (list(r) + [""] * len(ASIGNACIONES_MANUALES_COLUMNS))[
+            : len(ASIGNACIONES_MANUALES_COLUMNS)
+        ]
+        fila = dict(zip(ASIGNACIONES_MANUALES_COLUMNS, r))
+        imp = fila.pop("importe")
+        fila = {k: str(v) for k, v in fila.items()}
+        if fila["periodo"] != periodo:
+            continue
+        try:
+            fila["importe"] = float(imp)
+        except (TypeError, ValueError):
+            fila["importe"] = float("nan")
+        out.append(fila)
+    return out
+
+
+def write_asignaciones_manuales(
+    gsheets_section: dict,
+    periodo: str,
+    filas: list[dict],
+    fecha_asignacion: str,
+) -> dict:
+    """Reemplaza las asignaciones manuales de un período (lista vacía = borra
+    las del período). Las de otros períodos quedan intactas.
+
+    Returns: {filas_agregadas, filas_eliminadas}.
+    """
+    sh = _open_sheet(gsheets_section)
+    ws = _ensure_worksheet(
+        sh, TAB_ASIGNACIONES_MANUALES, cols=len(ASIGNACIONES_MANUALES_COLUMNS)
+    )
+    # Sin formato: las filas de otros períodos se reescriben tal cual, y con
+    # valores formateados el importe volvería como texto ("5,138.36").
+    rows = ws.get_all_values(value_render_option="UNFORMATTED_VALUE")
+    if rows and any(c not in ("", None) for c in rows[0]) and rows[0] != ASIGNACIONES_MANUALES_COLUMNS:
+        raise GsheetsError(
+            f"Encabezados inesperados en tab '{TAB_ASIGNACIONES_MANUALES}'. "
+            f"No escribo para no pisar datos."
+        )
+    data = rows[1:] if rows and rows[0] == ASIGNACIONES_MANUALES_COLUMNS else []
+    otros = [r for r in data if r and str(r[0]) != periodo]
+    eliminadas = len(data) - len(otros)
+    nuevas = [
+        [
+            periodo,
+            str(f.get("numero", "")),
+            str(f.get("vendedor", "")),
+            str(f.get("rut_cliente", "")),
+            str(f.get("razon_social", "")),
+            str(f.get("fecha_cobranza", "")),
+            float(f.get("importe", 0.0)),
+            fecha_asignacion,
+        ]
+        for f in filas
+    ]
+    if eliminadas == 0 and not nuevas:
+        return {"filas_agregadas": 0, "filas_eliminadas": 0}
+    grid = [ASIGNACIONES_MANUALES_COLUMNS] + otros + nuevas
+    ws.clear()
+    ws.update("A1", grid, value_input_option="RAW")
+    return {"filas_agregadas": len(nuevas), "filas_eliminadas": eliminadas}
 
 
 def periodo_existe_en_historico(
