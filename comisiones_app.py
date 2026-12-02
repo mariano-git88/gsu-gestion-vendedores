@@ -424,6 +424,33 @@ if seccion == _SECCIONES[0]:
             except Exception as e:  # noqa: BLE001 — se muestra y bloquea guardar
                 asig_error = str(e)
 
+            # Si en esta sesión ya se aplicaron asignaciones a este período y
+            # todavía no se guardaron, volver a Calcular no las pierde: se
+            # conservan las que siguen siendo Sin asignar con el mismo vendedor
+            # asignable (la elección en pantalla manda sobre lo guardado).
+            asig_editadas = False
+            _prev_res = st.session_state.get("resultado")
+            if (
+                _prev_res
+                and _prev_res.get("periodo_label") == periodo_label
+                and _prev_res.get("asignaciones_editadas")
+            ):
+                _hoy = {
+                    str(h[2])
+                    for h in resultado["cobranzas"]["huerfanas_sin_asignar"]
+                }
+                _validos = set(
+                    comisiones_asignacion.vendedores_asignables(
+                        resultado["mapa_clientes"]
+                    )
+                )
+                asig = {
+                    n: v
+                    for n, v in (_prev_res.get("asignaciones") or {}).items()
+                    if n in _hoy and v in _validos
+                }
+                asig_editadas = True
+
             st.session_state["resultado"] = {
                 **resultado,
                 "periodo_label": periodo_label,
@@ -433,6 +460,7 @@ if seccion == _SECCIONES[0]:
                 "asignaciones": asig,
                 "asignaciones_problemas": asig_problemas,
                 "asignaciones_error": asig_error,
+                "asignaciones_editadas": asig_editadas,
                 "calc_id": datetime.now().isoformat(),
             }
         except Exception as e:  # noqa: BLE001 — visibilidad de errores
@@ -800,6 +828,7 @@ if seccion == _SECCIONES[0]:
                         if r["Asignar a"] in _label_a_email
                     }
                     st.session_state["resultado"]["asignaciones"] = nuevas
+                    st.session_state["resultado"]["asignaciones_editadas"] = True
                     st.rerun()
 
             # Cobranzas descartadas
@@ -925,6 +954,11 @@ if seccion == _SECCIONES[0]:
             f"Va a agregar **{len(resumen)}** fila(s) al Sheet del período "
             f"**{periodo_label}**. Si el período ya está, hay que activar "
             "la sobreescritura explícitamente para que no duplique."
+            + (
+                f" Incluye **{len(filas_asignadas)}** cobranza(s) Sin asignar "
+                "asignada(s) a mano."
+                if filas_asignadas else ""
+            )
         )
         col_s1, col_s2, _ = st.columns([1, 1, 2])
         with col_s1:
