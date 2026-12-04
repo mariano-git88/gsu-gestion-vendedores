@@ -863,3 +863,16 @@ nunca se mandaron.
 **Lección:** al replicar un flujo del web, leer el JS de la pantalla, no solo
 el HAR: los pasos que el navegador hace "después del OK" no se ven como parte
 de la operación.
+
+## 2026-12-04 — Login de Cobranzas: "usuario o contraseña incorrectos" con la contraseña buena
+Contabilium cambió `/api/login`: con credenciales BUENAS contesta **200 `[]`** y deja la sesión en
+cookies (la web llama con `credentials: "include"` y lee la cookie `CBL-Profile`). Con credenciales
+malas sigue dando 400 `login_credentials`. La app buscaba `{"jwt"}` en el cuerpo y, sin él, decía
+"contraseña incorrecta". Fix (8ffefdf): tomar todas las cookies del login, mantener el formato viejo
+y verificar la sesión al conectar. **Probado solo con tests: falta el login real de Valeria.**
+
+## 2026-12-04 — Facturación: la cola del depósito con 58 falsos pendientes y lentísima
+El cruce de armados contra Contabilium miraba 90 días fijos (sin relación con el rango de fechas de
+la pantalla). Los armados del 2-7/9 se cayeron de la ventana y aparecieron como "esperando factura";
+cada uno dispara consultas propias, de ahí la lentitud. Fix (c47d448): la ventana arranca en el armado
+pendiente más viejo − 30 días (piso 90, techo 365). Cola real: 303 armados → 3 pendientes de verdad.
