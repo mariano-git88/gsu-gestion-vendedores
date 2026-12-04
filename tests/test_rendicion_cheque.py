@@ -175,6 +175,28 @@ class _Resp:
         return json.loads(self.text)
 
 
+def test_login_cuerpo_vacio_no_es_contrasena_mala():
+    """2026-12-04 (Valeria): Contabilium contesta 200 `[]` con credenciales
+    BUENAS y deja la sesión en cookies. `[]` no es un jwt ni un error."""
+    assert rendicion_web._jwt_del_cuerpo(_Resp(200, "[]")) is None
+    assert rendicion_web._jwt_del_cuerpo(_Resp(200, '{"jwt": "abc"}')) == "abc"
+    assert rendicion_web._jwt_del_cuerpo(_Resp(200, "no json", "text/plain")) is None
+
+
+def test_cookie_de_sesion_toma_todo_el_jar():
+    """La sesión nueva viaja en cookies con nombres que no controlamos: van todas."""
+    import requests
+    jar = requests.cookies.RequestsCookieJar()
+    jar.set("CBL-Profile", "perfil", domain=".contabilium.com.uy")
+    jar.set("Secure-1CBL", "tok", domain=".contabilium.com.uy")
+    jar.set("ASP.NET_SessionId", "sid", domain="app.contabilium.com.uy")
+    c = rendicion_web._cookie_de_sesion(None, jar)
+    assert "CBL-Profile=perfil" in c and "Secure-1CBL=tok" in c and "ASP.NET_SessionId=sid" in c
+    # Formato viejo: el jwt del cuerpo manda y no se duplica.
+    c2 = rendicion_web._cookie_de_sesion("viejo", jar)
+    assert c2.startswith("Secure-1CBL=viejo") and c2.count("Secure-1CBL=") == 1
+
+
 def test_login_clasifica_bloqueo_de_cloudflare():
     """403 + HTML = bloqueo de red, NO 'revisá la contraseña' (2026-10-09, Valeria)."""
     r = _Resp(403, "<html><body>Sorry, you have been blocked</body></html>", "text/html")

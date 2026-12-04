@@ -156,29 +156,67 @@ def login(email: str, password: str, country: str = "uy") -> str:
             f"No se pudo iniciar sesión (HTTP {r.status_code}). "
             f"Contabilium respondió: {detalle or '(sin texto)'}"
         )
-    try:
-        jwt = (r.json() or {}).get("jwt")
-    except ValueError:
+    # Un 200 quiere decir que Contabilium ACEPTÓ el usuario y la contraseña (con
+    # credenciales malas contesta 400 `login_credentials`, ver arriba). Desde
+    # 2026-12 ya no devuelve `{"jwt": ...}` en el cuerpo: contesta `[]` y deja la
+    # sesión en cookies (la web llama con `credentials: "include"` y después lee
+    # la cookie `CBL-Profile`). Antes eso caía en "usuario o contraseña
+    # incorrectos" y mandaba a Valeria a re-tipear una contraseña que estaba bien.
+    jwt = _jwt_del_cuerpo(r)
+    if jwt:
+        # Formato viejo: el JWT es la cookie Secure-1CBL en el dominio del app.
+        s.cookies.set("Secure-1CBL", jwt, domain="app.contabilium.com.uy")
+    elif not len(s.cookies):
         raise LoginError(
-            f"Respuesta inesperada del login de Contabilium: {detalle or '(vacía)'}"
+            "Contabilium aceptó el usuario y la contraseña, pero no devolvió la "
+            "sesión (ni en la respuesta ni en cookies) — **no es tu contraseña**. "
+            f"Avisale a Mariano. Contabilium respondió: {detalle or '(vacío)'}"
         )
-    if not jwt:
-        raise LoginError(
-            "Usuario o contraseña incorrectos."
-            + (f" Contabilium respondió: {detalle}" if detalle else "")
-        )
-    # El JWT es la cookie Secure-1CBL en el dominio del app; con eso, pegarle a
-    # una página .aspx hace que el server devuelva el ASP.NET_SessionId.
-    s.cookies.set("Secure-1CBL", jwt, domain="app.contabilium.com.uy")
+    # Con la sesión puesta, pegarle a una página .aspx hace que el server
+    # devuelva el ASP.NET_SessionId (estado de sesión server-side).
     try:
         s.get(f"{BASE}/cobranzase.aspx", timeout=TIMEOUT)
     except requests.RequestException as e:
         raise WebError(f"login: no se pudo abrir la sesión: {e}") from e
-    sid = s.cookies.get("ASP.NET_SessionId")
-    cookie = f"Secure-1CBL={jwt}"
-    if sid:
-        cookie += f"; ASP.NET_SessionId={sid}"
+    cookie = _cookie_de_sesion(jwt, s.cookies)
+    # Probar la sesión acá y no en el primer recibo: si Contabilium vuelve a
+    # cambiar el formato, que lo diga al conectar y con el motivo real.
+    ok, msg = verificar_cookie(cookie)
+    if not ok:
+        raise LoginError(
+            "Contabilium aceptó el usuario y la contraseña, pero la sesión no "
+            f"abrió — **no es tu contraseña**. Avisale a Mariano. Detalle: {msg}"
+        )
     return cookie
+
+
+def _jwt_del_cuerpo(r) -> str | None:
+    """El `jwt` del cuerpo del login, si viene (formato hasta 2026-11).
+    Desde 2026-12 el cuerpo es `[]`: no es un error, la sesión va en cookies."""
+    try:
+        j = r.json()
+    except ValueError:
+        return None
+    if isinstance(j, dict) and isinstance(j.get("jwt"), str) and j["jwt"].strip():
+        return j["jwt"].strip()
+    return None
+
+
+def _cookie_de_sesion(jwt: str | None, jar) -> str:
+    """Arma el header Cookie para las llamadas al web con TODO lo que dejó el
+    login (sin depender de cómo se llame cada cookie: el nombre ya cambió una
+    vez). Si vino el JWT en el cuerpo, va como `Secure-1CBL` primero."""
+    partes: list[str] = []
+    vistos: set[str] = set()
+    if jwt:
+        partes.append(f"Secure-1CBL={jwt}")
+        vistos.add("Secure-1CBL")
+    for c in jar:
+        if c.name in vistos or c.value is None:
+            continue
+        vistos.add(c.name)
+        partes.append(f"{c.name}={c.value}")
+    return "; ".join(partes)
 
 
 # ---------------------------------------------------------------------
