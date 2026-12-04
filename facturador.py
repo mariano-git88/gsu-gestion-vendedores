@@ -534,6 +534,37 @@ def armados_pendientes_de_facturar(df_eventos):
     return pendientes.sort_values("timestamp").reset_index(drop=True)
 
 
+# Margen hacia atrás desde el armado más viejo: la orden se crea ANTES de
+# armarse (a veces semanas, si esperó mercadería), y el search de órdenes
+# filtra por fecha de creación.
+DIAS_MARGEN_CRUCE = 30
+DIAS_MIN_CRUCE = 90
+DIAS_MAX_CRUCE = 365
+
+
+def dias_para_cruzar(pendientes, hoy: date | None = None) -> int:
+    """Cuántos días hacia atrás hay que mirar en Contabilium para saber si los
+    armados de la cola ya se facturaron.
+
+    Era un 90 fijo. El 4/12/2026 los armados del 2 al 7/9 quedaron afuera de la
+    ventana: la app no los encontraba, los mostraba como "esperando factura"
+    (58 de 60, todos ya facturados) y los consultaba de a uno, lo que la volvía
+    lentísima. Ahora la ventana arranca en el armado pendiente más viejo, menos
+    un margen, con piso de 90 y techo de 365 días.
+    """
+    import pandas as pd
+
+    hoy = hoy or date.today()
+    if pendientes is None or len(pendientes) == 0 or "timestamp" not in pendientes:
+        return DIAS_MIN_CRUCE
+    ts = pd.to_datetime(pendientes["timestamp"], errors="coerce", utc=True,
+                        format="ISO8601").dropna()
+    if ts.empty:
+        return DIAS_MIN_CRUCE
+    dias = (hoy - ts.min().date()).days + DIAS_MARGEN_CRUCE
+    return max(DIAS_MIN_CRUCE, min(DIAS_MAX_CRUCE, dias))
+
+
 # =====================================================================
 # Mapeo de orden a body de POST /api/comprobantes/crear
 # =====================================================================

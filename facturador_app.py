@@ -545,7 +545,10 @@ def _vendedor_de_la_orden(id_orden: str) -> str:
     del usuario del API key ("OP"). Sale del listado de órdenes, que ya se
     pagina entero en `_estado_real_de_las_ordenes`."""
     try:
-        return (_estado_real_de_las_ordenes().get(str(id_orden)) or {}).get("vendedor", "")
+        # Misma ventana que el cruce de la cola: así es la misma entrada de
+        # caché (no se pagina de nuevo) y cubre las órdenes viejas.
+        dias = st.session_state.get("fact_dias_cruce", facturador.DIAS_MIN_CRUCE)
+        return (_estado_real_de_las_ordenes(dias).get(str(id_orden)) or {}).get("vendedor", "")
     except Exception:
         return ""
 
@@ -781,7 +784,12 @@ def _render_deposito(condicion_venta_nombre, punto_venta_id, inventario_id) -> N
     if not pendientes.empty:
         try:
             with st.spinner("Revisando cuáles ya se facturaron..."):
-                estados = _estado_real_de_las_ordenes()
+                # La ventana arranca en el armado pendiente más viejo: con
+                # 90 días fijos, los armados viejos se caían del cruce y
+                # aparecían como "esperando factura" (4/12/2026).
+                dias = facturador.dias_para_cruzar(pendientes)
+                st.session_state["fact_dias_cruce"] = dias
+                estados = _estado_real_de_las_ordenes(dias)
         except Exception as exc:
             estados = None
             st.warning(

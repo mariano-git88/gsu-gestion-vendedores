@@ -737,3 +737,21 @@ def test_un_texto_del_negocio_no_se_confunde_con_un_sello():
     out = facturador._observaciones_con_adenda("Entregar por porton lateral", "")
     assert "Entregar por porton lateral" in out
     assert facturador.MACHETE_CUENTAS in out
+
+
+def test_ventana_de_cruce_cubre_el_armado_mas_viejo():
+    """4/12/2026: con 90 días fijos, 58 armados del 2-7/9 (ya facturados) se
+    caían del cruce y aparecían como esperando factura."""
+    from datetime import date
+    import pandas as pd
+    import facturador
+    hoy = date(2026, 12, 4)
+    viejos = pd.DataFrame({"timestamp": ["2026-09-02T14:00:00Z", "2026-12-04T10:00:00Z"]})
+    dias = facturador.dias_para_cruzar(viejos, hoy)
+    assert dias >= (hoy - date(2026, 9, 2)).days + 1
+    assert dias == 93 + facturador.DIAS_MARGEN_CRUCE
+    # Cola nueva o vacía: el piso de siempre.
+    assert facturador.dias_para_cruzar(pd.DataFrame({"timestamp": ["2026-12-03T10:00:00Z"]}), hoy) == 90
+    assert facturador.dias_para_cruzar(pd.DataFrame(), hoy) == 90
+    # Un armado colgado de hace años no dispara una paginación infinita.
+    assert facturador.dias_para_cruzar(pd.DataFrame({"timestamp": ["2023-01-01T00:00:00Z"]}), hoy) == 365
