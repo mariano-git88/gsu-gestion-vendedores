@@ -540,6 +540,17 @@ def _ya_esta_facturada(estado_real: dict | None) -> bool:
     return bool(estado_real.get("facturada_via_api"))
 
 
+def _nota_cancelacion(emision: dict) -> str:
+    """Lo que va a la columna `orden_cancel_error` del log. Con facturarOV la
+    orden no se cancela (queda Finalizada): se anota el porqué para que un
+    `orden_cancelada=False` no se lea como una falla."""
+    if emision.get("via") == "facturarOV":
+        return "no hace falta: facturarOV dejó la orden Finalizada"
+    motivo = emision.get("motivo_camino_viejo")
+    err = emision.get("orden_cancel_error") or ""
+    return err or (f"camino crear: {motivo}" if motivo else "")
+
+
 def _vendedor_de_la_orden(id_orden: str) -> str:
     """Email del vendedor de la orden, para que la factura NO salga a nombre
     del usuario del API key ("OP"). Sale del listado de órdenes, que ya se
@@ -737,7 +748,12 @@ def _render_deposito(condicion_venta_nombre, punto_venta_id, inventario_id) -> N
             f"CAE {ultima['cae']}.",
             icon="✅",
         )
-        if not ultima["orden_cancelada"]:
+        if ultima.get("via") == "facturarOV":
+            st.caption(
+                "Facturada desde la orden: en Contabilium la orden quedó "
+                "**Finalizada** y la reserva de stock ya se liberó."
+            )
+        elif not ultima["orden_cancelada"]:
             st.warning(
                 "La factura salió bien, pero no se pudo cancelar la orden de "
                 "venta, así que la reserva de stock queda tomada. Detalle: "
@@ -1175,7 +1191,7 @@ def _render_deposito(condicion_venta_nombre, punto_venta_id, inventario_id) -> N
                                 "cae": emision["cae"],
                                 "fiscal_url": emision["fiscal_url"],
                                 "orden_cancelada": emision.get("orden_cancelada"),
-                                "orden_cancel_error": emision.get("orden_cancel_error") or "",
+                                "orden_cancel_error": _nota_cancelacion(emision),
                                 "error": "",
                             }],
                         )
@@ -1203,6 +1219,7 @@ def _render_deposito(condicion_venta_nombre, punto_venta_id, inventario_id) -> N
                     "cae": emision["cae"],
                     "orden_cancelada": bool(emision.get("orden_cancelada")),
                     "orden_cancel_error": emision.get("orden_cancel_error") or "",
+                    "via": emision.get("via"),
                     "pdf": pdf_bytes,
                     "pdf_error": pdf_error,
                 }
@@ -1574,7 +1591,7 @@ else:
                         "cae": emision["cae"],
                         "fiscal_url": emision["fiscal_url"],
                         "orden_cancelada": bool(emision.get("orden_cancelada")),
-                        "orden_cancel_error": emision.get("orden_cancel_error") or "",
+                        "orden_cancel_error": _nota_cancelacion(emision),
                         "error": "",
                     })
                     # Bajar PDF (best-effort: si falla, no rompe el flujo
@@ -1714,9 +1731,9 @@ if not df_ya_api.empty:
             "Estas órdenes están en estado Pendiente con IDComprobante=0, "
             "pero ya tienen un comprobante emitido vía API con su RefExterna. "
             "El sistema las descarta automáticamente para evitar doble facturación. "
-            "(Caveat conocido: Contabilium no actualiza el IDComprobante de la "
-            "orden cuando la factura se emite por API REST. Pendiente que el "
-            "soporte lo arregle del lado server.)"
+            "(Pasa con las facturadas por el camino de siempre —crear y emitir—, "
+            "que no enlazan la orden. Las que se facturan desde la orden "
+            "(facturarOV) quedan Finalizadas y enlazadas, y no aparecen acá.)"
         )
         df_exc_display = df_ya_api[[
             "numero_orden", "comprador", "total_str",

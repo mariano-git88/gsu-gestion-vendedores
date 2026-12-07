@@ -2457,3 +2457,26 @@ decide explícitamente.
 
 **Fuera de alcance:** las "tardías sin asignar" del ajuste retroactivo y las
 cobranzas de clientes sin vendedor siguen sin poder asignarse.
+
+## 2026-12-07 — Facturación: `facturarOV` siempre que se pueda (opción C)
+
+**Decisión (Mariano):** la app factura con `GET /api/comprobantes/facturarOV?nro=<NumeroOrden>`
+siempre que lo elegido coincide con lo que facturarOV hace solo, y usa el camino de siempre
+(crear + emitirFE + cancelar la orden) para lo demás.
+
+**Por qué:** facturarOV deja la orden **Finalizada** y enlazada (`IDComprobante`), libera la
+reserva sin cancelar, y factura las órdenes que se bloquean con su propia reserva (13892,
+3/12). `NroOrdenVenta` en `crear` se probó y Contabilium lo ignora.
+
+**Va por el camino de siempre si:** hay adenda o el cliente la exige · no es FAC · fecha de
+emisión distinta de hoy · orden no Pendiente · condición ≠ "30 Cuenta Corriente", punto de
+venta ≠ 874 o depósito ≠ 832 · vendedor con reemplazo (OPJESICA) · las observaciones que
+arma la app difieren de las de la orden (sellos internos, falta el machete de cuentas).
+Medido 7/12 en 120 días: las 1.874 órdenes son VENTAS y todas a 30 días; en 40 órdenes
+recientes, 37 irían por facturarOV.
+
+**Seguridad:** facturarOV nunca se reintenta. Tras un 200 se relee la orden y se exige que
+`IDComprobante` sea la factura devuelta. Sin respuesta, se relee: enlazada y con CAE = hecha;
+si no, error (y "estado desconocido" si quedó enlazada sin CAE). Las facturas de facturarOV
+no llevan RefExterna; las comisiones las cuentan igual (solo excluyen Cancelada).
+`facturar_orden(..., usar_facturar_ov=False)` vuelve al camino viejo.

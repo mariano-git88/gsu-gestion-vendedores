@@ -354,9 +354,12 @@ def comprobante_de_la_orden(
 ) -> tuple[api_loader.ApiSession, dict | None]:
     """El comprobante EMITIDO que corresponde a esta orden, o None.
 
-    **Este es el anti-doble-facturación de verdad, no el estado de la orden.**
-    La orden nunca queda vinculada al comprobante (`IDComprobante` se queda en
-    0 al emitir por API); el vínculo lo guarda el comprobante en `RefExterna`.
+    **Para las facturas del camino crear + emitirFE**, este es el
+    anti-doble-facturación de verdad, no el estado de la orden: ahí la orden
+    no queda vinculada (`IDComprobante` se queda en 0) y el vínculo lo guarda
+    el comprobante en `RefExterna`. Las de `facturarOV` (desde 2026-12-07) NO
+    llevan RefExterna: esas se ven en `IDComprobante` de la orden, que
+    `facturar_orden` revisa primero.
 
     Hace falta poder preguntarlo para UNA orden: el estado "Cancelada" no
     alcanza para saber si ya se facturó — una orden se cancela al emitir
@@ -1069,6 +1072,163 @@ def eliminar_borrador(
 # Pipeline de alto nivel
 # =====================================================================
 
+# =====================================================================
+# facturarOV — factura la orden "desde la orden" (decisión 2026-12-07)
+# =====================================================================
+
+# Lo que `facturarOV` hace por su cuenta, medido en las facturas de prueba del
+# 3/12/2026 (FAC A-00037087 y A-00037102): no recibe parámetros, así que solo
+# se usa cuando lo que eligió quien factura coincide con esto.
+CONDICION_VENTA_FACTURAR_OV = "30 cuenta corriente"
+PUNTO_VENTA_FACTURAR_OV = 874
+INVENTARIO_FACTURAR_OV = 832
+
+
+def motivo_para_no_usar_facturar_ov(
+    orden: dict,
+    *,
+    condicion_venta_nombre: str,
+    punto_venta_id: int,
+    inventario_id: int,
+    tipo_fc: str = "FAC",
+    fecha_emision: date | None = None,
+    vendedor_email: str | None = None,
+    adenda: str | None = None,
+) -> str | None:
+    """Por qué esta orden NO se puede facturar con `facturarOV`, o None si sí.
+
+    `facturarOV` copia la orden tal cual y no acepta nada más: ni adenda, ni
+    fecha, ni condición de venta, ni punto de venta, ni depósito, ni vendedor.
+    Cualquier cosa que quien factura haya elegido distinta de lo que hace solo
+    obliga a usar el camino de siempre (crear + emitirFE + cancelar).
+    """
+    if (adenda or "").strip():
+        return "lleva adenda"
+    exige = cliente_exige_adenda(str(orden.get("Comprador") or ""))
+    if exige:
+        return f"el cliente ({exige}) exige adenda"
+    if (tipo_fc or "").upper() != "FAC":
+        return f"el comprobante es {tipo_fc}, no FAC"
+    if fecha_emision is not None and fecha_emision != date.today():
+        return f"la fecha de emisión elegida es {fecha_emision.isoformat()}"
+    if (orden.get("Estado") or "").strip() != "Pendiente":
+        return f"la orden está {orden.get('Estado') or 'sin estado'}"
+    nro = str(orden.get("NumeroOrden") or "").strip()
+    if not nro.isdigit() or int(nro) <= 0:
+        return "la orden no trae número"
+    if (condicion_venta_nombre or "").strip().lower() != CONDICION_VENTA_FACTURAR_OV:
+        return f"la condición de venta elegida es {condicion_venta_nombre}"
+    if int(punto_venta_id) != PUNTO_VENTA_FACTURAR_OV:
+        return f"el punto de venta elegido es {punto_venta_id}"
+    if int(inventario_id) != INVENTARIO_FACTURAR_OV:
+        return f"el depósito elegido es {inventario_id}"
+    vend = (vendedor_email or orden.get("Vendedor") or "").strip().upper()
+    if vend in VENDEDOR_REEMPLAZO:
+        return f"el vendedor {vend} se reemplaza por {VENDEDOR_REEMPLAZO[vend]}"
+    return None
+
+
+def facturar_por_ov(
+    session: api_loader.ApiSession,
+    orden: dict,
+) -> tuple[api_loader.ApiSession, dict]:
+    """`GET /api/comprobantes/facturarOV?nro=<NumeroOrden>`: emite con CAE,
+    deja la orden **Finalizada** con `IDComprobante` y libera la reserva.
+
+    Es GET aunque escriba (como `emitirFE`); el mail de Contabilium decía POST
+    y el POST da 405. `nro` es el NumeroOrden visible, no el ID interno.
+
+    **Nunca se reintenta.** Si la respuesta no confirma la emisión (timeout,
+    error, cuerpo raro) se relee la orden: con `IDComprobante` cargado, la
+    factura existe y se devuelve; sin él, se levanta error. Un reintento a
+    ciegas puede emitir dos facturas.
+    """
+    id_orden = orden.get("ID") or orden.get("Id") or orden.get("id")
+    nro = int(str(orden.get("NumeroOrden")).strip())
+    detalle = ""
+    try:
+        session, r = _get(session, f"/api/comprobantes/facturarOV?nro={nro}")
+        detalle = f"HTTP {r.status_code} | {r.text[:300]}"
+        if r.status_code == 200:
+            try:
+                data = r.json()
+            except ValueError:
+                data = None
+            if isinstance(data, dict) and data.get("CAE") and data.get("ID") and not data.get("Error"):
+                # `nro` es el número visible: confirmar que la factura quedó
+                # enlazada a ESTA orden (por ID interno) y no a otra.
+                try:
+                    session, orden_ok = obtener_orden(session, int(id_orden))
+                    enlazado = int(orden_ok.get("IDComprobante") or 0)
+                except Exception as exc_leer:
+                    raise FacturadorError(
+                        f"facturarOV emitió {data.get('Numero')} (ID {data.get('ID')}) "
+                        f"para el número {nro}, pero no se pudo releer la orden "
+                        f"{id_orden} para confirmar que es la suya ({exc_leer}). "
+                        f"**No la vuelvas a emitir**: revisala en Contabilium."
+                    )
+                if enlazado != int(data.get("ID")):
+                    raise FacturadorError(
+                        f"facturarOV emitió {data.get('Numero')} (ID {data.get('ID')}) "
+                        f"para el número {nro}, pero la orden {id_orden} quedó con "
+                        f"IDComprobante={enlazado}. **No la vuelvas a emitir**: "
+                        f"revisá en Contabilium a qué orden se le facturó."
+                    )
+                return session, _emision_desde_respuesta(data)
+            if isinstance(data, dict) and data.get("Error"):
+                detalle = f"Contabilium: {data.get('Error')}"
+    except requests.RequestException as exc:
+        detalle = f"sin respuesta ({exc})"
+
+    # No sabemos si emitió: preguntarle a la orden, que facturarOV sí enlaza.
+    try:
+        session, orden2 = obtener_orden(session, int(id_orden))
+    except Exception as exc_leer:
+        raise FacturadorError(
+            f"facturarOV no confirmó la factura de la orden {nro} ({detalle}) y "
+            f"tampoco se pudo releer la orden ({exc_leer}). **No la vuelvas a "
+            f"emitir** sin mirar antes en Contabilium si ya tiene factura."
+        )
+    id_comp = int(orden2.get("IDComprobante") or 0)
+    if id_comp <= 0:
+        raise FacturadorError(
+            f"facturarOV no emitió la factura de la orden {nro}: {detalle}"
+        )
+    try:
+        session, rc = _get(session, f"/api/comprobantes/?id={id_comp}")
+        comp = rc.json() if rc.status_code == 200 else {}
+    except Exception:
+        comp = {}
+    numero = str((comp or {}).get("Numero") or "")
+    if not (comp or {}).get("Cae") or not numero or numero.endswith(SUFIJO_BORRADOR):
+        # Enlazada no es lo mismo que emitida: sin CAE no se da por hecha.
+        raise FacturadorError(
+            f"facturarOV no confirmó la factura de la orden {nro} ({detalle}). La "
+            f"orden quedó enlazada al comprobante {id_comp} pero no se pudo "
+            f"confirmar que tenga CAE (número {numero or 'desconocido'}). "
+            f"**Estado desconocido: revisalo en Contabilium antes de hacer nada.**"
+        )
+    return session, {
+        "ID": id_comp,
+        "CAE": comp.get("Cae"),
+        "Numero": comp.get("Numero"),
+        "FiscalUrl": "",
+        "LinkPublico": "",
+        "FechaCAE": None,
+    }
+
+
+def _emision_desde_respuesta(data: dict) -> dict:
+    return {
+        "ID": data.get("ID"),
+        "CAE": data.get("CAE"),
+        "Numero": data.get("Numero"),
+        "FiscalUrl": data.get("FiscalUrl"),
+        "LinkPublico": data.get("LinkPublico"),
+        "FechaCAE": data.get("FechaCAE"),
+    }
+
+
 def facturar_orden(
     session: api_loader.ApiSession,
     id_orden: int,
@@ -1080,6 +1240,7 @@ def facturar_orden(
     fecha_emision: date | None = None,
     vendedor_email: str | None = None,
     adenda: str | None = None,
+    usar_facturar_ov: bool = True,
 ) -> tuple[api_loader.ApiSession, dict]:
     """Pipeline completo: trae orden → mapea body → crea borrador →
     emite CAE. Devuelve dict con id_borrador + datos de emisión.
@@ -1102,6 +1263,8 @@ def facturar_orden(
             f"(IDComprobante={orden.get('IDComprobante')})."
         )
 
+    # Armar el body aunque se vaya por facturarOV: valida items, IVA y
+    # vendedor igual que siempre, y si algo está mal frena acá, antes de emitir.
     body = mapear_orden_a_body_crear(
         orden,
         condicion_venta_nombre=condicion_venta_nombre,
@@ -1112,6 +1275,51 @@ def facturar_orden(
         vendedor_email_override=vendedor_email,
         adenda=adenda,
     )
+
+    # Decisión 2026-12-07 (opción C): facturarOV siempre que se pueda; el
+    # camino de siempre solo para lo que facturarOV no sabe hacer (adenda,
+    # otra fecha, otra condición/punto de venta/depósito, vendedor reemplazado).
+    motivo_camino_viejo = None
+    if usar_facturar_ov:
+        motivo_camino_viejo = motivo_para_no_usar_facturar_ov(
+            orden,
+            condicion_venta_nombre=condicion_venta_nombre,
+            punto_venta_id=punto_venta_id,
+            inventario_id=inventario_id,
+            tipo_fc=tipo_fc,
+            fecha_emision=fecha_emision,
+            vendedor_email=vendedor_email,
+            adenda=adenda,
+        )
+        if motivo_camino_viejo is None and (
+            (body.get("Observaciones") or "").strip()
+            != (orden.get("Observaciones") or "").strip()
+        ):
+            # facturarOV copia las Observaciones de la orden tal cual: sin
+            # sacar los sellos internos de Contabilium (el de anulación salió
+            # impreso en una factura) ni agregar el machete de cuentas. Si la
+            # app las corrige, la corrección manda.
+            motivo_camino_viejo = "las observaciones de la orden necesitan corrección"
+        if motivo_camino_viejo is None:
+            session, emision = facturar_por_ov(session, orden)
+            return session, {
+                "id_borrador": emision.get("ID"),
+                "id_comprobante": emision.get("ID"),
+                "id_orden": id_orden,
+                "cae": emision.get("CAE"),
+                "numero": emision.get("Numero"),
+                "fiscal_url": emision.get("FiscalUrl"),
+                "link_publico": emision.get("LinkPublico"),
+                "fecha_cae": emision.get("FechaCAE"),
+                # La orden NO se cancela: queda Finalizada y la reserva ya
+                # se liberó al facturar.
+                "orden_cancelada": False,
+                "orden_cancel_error": None,
+                "via": "facturarOV",
+                "motivo_camino_viejo": None,
+            }
+    else:
+        motivo_camino_viejo = "facturarOV desactivado"
 
     session, id_borrador = crear_borrador(session, body)
 
@@ -1168,4 +1376,6 @@ def facturar_orden(
         "fecha_cae": emision.get("FechaCAE"),
         "orden_cancelada": orden_cancelada,
         "orden_cancel_error": orden_cancel_error,
+        "via": "crear",
+        "motivo_camino_viejo": motivo_camino_viejo,
     }
