@@ -1020,13 +1020,19 @@ else:
                     "usuario": usuario.strip(),
                 }
                 # Audit log a Google Sheet (best-effort).
+                st.session_state.pop("pedidos_log_pendiente", None)
                 if gsheets is not None and "gsheets_facturacion" in st.secrets:
                     try:
                         n = gsheets.append_log_carga_pedidos(
                             dict(st.secrets["gsheets_facturacion"]), log_rows)
                         meta_carga["gsheets"] = ("ok", str(n))
                     except Exception as exc:  # noqa: BLE001
-                        meta_carga["gsheets"] = ("error", str(exc)[:200])
+                        meta_carga["gsheets"] = (
+                            "transitorio" if gsheets.es_transitorio(exc)
+                            else "error", str(exc)[:200])
+                        # Guardadas para el botón "Reintentar": no se
+                        # duplican si alguna llegó (ver _append_sin_duplicar).
+                        st.session_state["pedidos_log_pendiente"] = log_rows
                 else:
                     meta_carga["gsheets"] = ("not_configured", None)
                 # Persistir en sesión: el display se hace abajo y sobrevive
@@ -1101,6 +1107,16 @@ else:
                     f"📝 Audit log guardado en Google Sheet ({_detalle} "
                     "fila/s en la tab `log_carga_pedidos`)."
                 )
+            elif _estado == "transitorio":
+                st.warning(
+                    "⚠️ **Las órdenes se cargaron bien en Contabilium** — "
+                    "no hay que volver a cargarlas. Lo que falló es solo el "
+                    "registro de auditoría en Google Sheet: Google no "
+                    f"respondió por un rato (`{_detalle}`) y siguió sin "
+                    "responder después de reintentar ~40 segundos. No es un "
+                    "problema de configuración. Tocá **Reintentar guardar "
+                    "el registro** en un par de minutos; no duplica filas."
+                )
             elif _estado == "error":
                 st.warning(
                     "⚠️ Las órdenes se cargaron en Contabilium, pero el "
@@ -1113,7 +1129,23 @@ else:
                     "(3) que el `spreadsheet_id` sea válido. Mientras tanto, "
                     "los datos están en este reporte y en el CSV de arriba."
                 )
-            elif _estado == "not_configured":
+            if (_estado in ("transitorio", "error")
+                    and st.session_state.get("pedidos_log_pendiente")):
+                if st.button("🔁 Reintentar guardar el registro",
+                             key="pedidos_log_reintentar"):
+                    try:
+                        n = gsheets.append_log_carga_pedidos(
+                            dict(st.secrets["gsheets_facturacion"]),
+                            st.session_state["pedidos_log_pendiente"])
+                        _meta["gsheets"] = ("ok", str(n))
+                        st.session_state.pop("pedidos_log_pendiente", None)
+                    except Exception as exc:  # noqa: BLE001
+                        _meta["gsheets"] = (
+                            "transitorio" if gsheets.es_transitorio(exc)
+                            else "error", str(exc)[:200])
+                    st.session_state["pedidos_carga_meta"] = _meta
+                    st.rerun()
+            if _estado == "not_configured":
                 st.info(
                     "ℹ️ **El audit log a Google Sheet está desactivado en "
                     "esta app.** Las órdenes se cargan igual y este reporte "

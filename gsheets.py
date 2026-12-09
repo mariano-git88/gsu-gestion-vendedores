@@ -340,6 +340,32 @@ def es_rate_limit(exc: Exception) -> bool:
     return "429" in texto and "quota" in texto.lower()
 
 
+_CODIGOS_TRANSITORIOS = {429, 500, 502, 503, 504}
+
+
+def _codigo_http(exc: Exception) -> int | None:
+    for c in (getattr(exc, "code", None),
+              getattr(getattr(exc, "response", None), "status_code", None)):
+        if isinstance(c, int):
+            return c
+    return None
+
+
+def es_transitorio(exc: Exception) -> bool:
+    """True si el error de Sheets se cura solo esperando: 429 (cupo) o
+    500/502/503/504 (Google caído un rato). No es de configuración: los
+    permisos o el spreadsheet_id mal dan 403/404, que NO entran acá."""
+    if es_rate_limit(exc):
+        return True
+    if _codigo_http(exc) in _CODIGOS_TRANSITORIOS:
+        return True
+    try:
+        texto = str(exc)
+    except Exception:  # noqa: BLE001
+        return False
+    return any(f"[{c}]" in texto for c in _CODIGOS_TRANSITORIOS)
+
+
 def reintentar_lectura(fn, *, esperas=_ESPERAS_429, dormir=time.sleep):
     """Corre `fn` reintentando con backoff si Sheets devuelve 429.
 
@@ -365,6 +391,79 @@ def reintentar_lectura(fn, *, esperas=_ESPERAS_429, dormir=time.sleep):
         "transitorio y lo comparten todas las apps GSU (mismo Service "
         "Account). Esperá un minuto y volvé a intentar."
     ) from ultimo
+
+
+def _fila_normalizada(fila) -> tuple:
+    """Fila como tupla de strings sin las celdas vacías del final:
+    `get_all_values` rellena hasta el ancho de la grilla."""
+    f = [str(c) for c in fila]
+    while f and f[-1] == "":
+        f.pop()
+    return tuple(f)
+
+
+def _append_sin_duplicar(ws, rows_data: list[list[str]], *,
+                         esperas=_ESPERAS_429, dormir=time.sleep) -> None:
+    """`append_rows` que reintenta errores transitorios SIN duplicar filas.
+
+    El problema: si Google devuelve 503 a un append, no sabemos si las filas
+    llegaron. Reintentar a ciegas puede duplicarlas. Por eso, antes de cada
+    reintento se relee la tab y se vuelven a mandar solo las filas que no
+    están (comparando la fila entera). Sirve para logs cuyas filas llevan
+    timestamp, donde dos filas idénticas son la misma escritura.
+    """
+    pendientes = [list(r) for r in rows_data]
+    dudoso = False   # True = un intento falló y puede haber llegado igual
+    ultimo: Exception | None = None
+    for i, espera in enumerate((0, *esperas)):
+        if espera:
+            dormir(espera)
+        try:
+            if dudoso:
+                existentes = {_fila_normalizada(r) for r in ws.get_all_values()}
+                pendientes = [r for r in pendientes
+                              if _fila_normalizada(r) not in existentes]
+                dudoso = False
+                if not pendientes:
+                    return
+            ws.append_rows(pendientes, value_input_option="RAW")
+            return
+        except gspread.exceptions.APIError as e:
+            if not es_transitorio(e):
+                raise
+            ultimo = e
+            dudoso = True
+    assert ultimo is not None
+    raise ultimo
+
+
+def _abrir_tab_log(gsheets_section: dict, tab: str, columnas: list[str]):
+    """Abre (o crea) la tab de un log y asegura el header, reintentando
+    errores transitorios: todo esto es idempotente."""
+    def _abrir():
+        sh = _open_sheet(gsheets_section)
+        ws = _ensure_worksheet(sh, tab, rows=10000, cols=len(columnas))
+        # Si el header existe pero tiene menos columnas (Sheet creado con
+        # schema viejo), lo reemplazamos in-place: las filas viejas mantienen
+        # sus valores en las primeras N columnas y las nuevas quedan vacías.
+        existing_header = ws.row_values(1)
+        if not existing_header or len(existing_header) < len(columnas):
+            ws.update("A1", [columnas], value_input_option="RAW")
+        return ws
+    return _reintentar_transitorio(_abrir)
+
+
+def _reintentar_transitorio(fn, *, esperas=_ESPERAS_429, dormir=time.sleep):
+    """Como `reintentar_lectura` pero también ante 5xx. SOLO para
+    operaciones idempotentes (lecturas, crear tab, escribir el header)."""
+    for i, espera in enumerate((0, *esperas)):
+        if espera:
+            dormir(espera)
+        try:
+            return fn()
+        except gspread.exceptions.APIError as e:
+            if not es_transitorio(e) or i == len(esperas):
+                raise
 
 
 # =====================================================================
@@ -754,27 +853,15 @@ def append_log_facturacion(
     if not filas:
         return 0
 
-    sh = _open_sheet(gsheets_section)
-    ws = _ensure_worksheet(
-        sh, TAB_LOG_FACTURACION,
-        rows=10000, cols=len(LOG_FACTURACION_COLUMNS),
-    )
-
-    # Asegurar header en row 1. Si el header existe pero tiene menos
-    # columnas que LOG_FACTURACION_COLUMNS (Sheet creado con schema
-    # viejo), lo reemplazamos in-place — append_rows no se rompe porque
-    # las filas viejas mantienen sus valores en las primeras N columnas
-    # y las nuevas quedan vacías.
-    existing_header = ws.row_values(1)
-    if not existing_header or len(existing_header) < len(LOG_FACTURACION_COLUMNS):
-        ws.update("A1", [LOG_FACTURACION_COLUMNS], value_input_option="RAW")
+    ws = _abrir_tab_log(gsheets_section, TAB_LOG_FACTURACION,
+                        LOG_FACTURACION_COLUMNS)
 
     # Construir filas en el orden de LOG_FACTURACION_COLUMNS, todo string.
     rows_data = []
     for f in filas:
         rows_data.append([str(f.get(c, "") or "") for c in LOG_FACTURACION_COLUMNS])
 
-    ws.append_rows(rows_data, value_input_option="RAW")
+    _append_sin_duplicar(ws, rows_data)
     return len(rows_data)
 
 
@@ -793,21 +880,13 @@ def append_log_carga_pedidos(
     if not filas:
         return 0
 
-    sh = _open_sheet(gsheets_section)
-    ws = _ensure_worksheet(
-        sh, TAB_LOG_CARGA_PEDIDOS,
-        rows=10000, cols=len(LOG_CARGA_PEDIDOS_COLUMNS),
-    )
-
-    existing_header = ws.row_values(1)
-    if not existing_header or len(existing_header) < len(LOG_CARGA_PEDIDOS_COLUMNS):
-        ws.update("A1", [LOG_CARGA_PEDIDOS_COLUMNS], value_input_option="RAW")
-
+    ws = _abrir_tab_log(gsheets_section, TAB_LOG_CARGA_PEDIDOS,
+                        LOG_CARGA_PEDIDOS_COLUMNS)
     rows_data = [
         [str(f.get(c, "") or "") for c in LOG_CARGA_PEDIDOS_COLUMNS]
         for f in filas
     ]
-    ws.append_rows(rows_data, value_input_option="RAW")
+    _append_sin_duplicar(ws, rows_data)
     return len(rows_data)
 
 
