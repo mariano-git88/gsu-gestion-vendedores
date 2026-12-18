@@ -24,6 +24,10 @@ UTC = timezone.utc
 UY = ZoneInfo("America/Montevideo")
 SCORE_MINIMO = 50
 SCORE_SEGURO = 80   # debajo de esto el SKU candidato lo revisa una persona o el agente
+SCORE_CODIGO_NUEVO = 85   # código fuera de la lista: entra solo si el parecido es alto
+RUBRO_CODIGO_NUEVO = "(código nuevo)"
+_NO_SUSTANTIVO = {"JUEGO", "SET", "KIT", "DE", "DEL", "LA", "EL", "LOS", "LAS", "PARA",
+                  "CON", "Y", "EN", "TIPO", "X", "UN", "UNA", "A"}
 PRECIO_MINIMO = 1.0   # las altas nuevas se cargan a $0,01: eso es "sin precio"
 
 COLUMNAS = [
@@ -122,12 +126,71 @@ def _norm(s: str) -> str:
     return " ".join(s.upper().split())
 
 
+def _formas(token: str) -> set[str]:
+    """El token y sus singulares posibles (MECHAS→MECHA, ALICATES→ALICATE/ALICAT)."""
+    f = {token}
+    if len(token) > 3 and token.endswith("S"):
+        f.add(token[:-1])
+        if token.endswith("ES"):
+            f.add(token[:-2])
+    return f
+
+
+def _sustantivo(descripcion: str) -> set[str]:
+    """Formas del primer sustantivo de la descripción del Estado
+    ("JUEGO DE MECHAS" → MECHAS/MECHA). Vacío si no hay."""
+    for t in _norm(descripcion).replace("/", " ").replace("-", " ").split():
+        if t not in _NO_SUSTANTIVO and not t.isdigit():
+            return _formas(t)
+    return set()
+
+
+def _tokens(texto: str) -> set[str]:
+    out = set()
+    for t in _norm(texto).replace("/", " ").replace("-", " ").split():
+        out |= _formas(t)
+    return out
+
+
+def es_codigo_nuevo_nuestro(descripcion: str, nombre_producto: str) -> bool:
+    """Regla estricta para un código que NO está en la lista: el sustantivo
+    del Estado es la PRIMERA palabra del producto y todas las palabras del
+    Estado están en el nombre. Medido sobre oct-nov 2026: sin esto,
+    "ALGODON" traía guantes de algodón, "VASO" un porta vaso y "MEDIDOR DE
+    PH" un medidor láser."""
+    palabras = [t for t in _norm(descripcion).replace("/", " ").replace("-", " ").split()
+                if t not in _NO_SUSTANTIVO and not t.isdigit()]
+    nombre = _norm(nombre_producto).replace("/", " ").replace("-", " ").split()
+    if not palabras or not nombre:
+        return False
+    if not (_formas(palabras[0]) & _formas(nombre[0])):
+        return False
+    tok = _tokens(nombre_producto)
+    return all(_formas(p) & tok for p in palabras)
+
+
 def candidatos(descripcion: str, productos: list[dict], n: int = 3) -> list[tuple[str, str, int]]:
-    """Top `n` productos de GSU por parecido de nombre (sku, nombre, score)."""
+    """Top `n` productos de GSU por parecido de nombre (sku, nombre, score).
+
+    El producto tiene que contener el sustantivo principal de lo que pide el
+    Estado como palabra entera: "LIJA PARA LIJADORA ORBITAL" no puede
+    proponer una LIJADORA, y "CINTA ADHESIVA DE TELA" no puede proponer un
+    ADHESIVO DE CONTACTO (casos reales del 18/12/2026)."""
+    clave = _sustantivo(descripcion)
     nombres = {i: _norm(p["nombre"]) for i, p in enumerate(productos)}
     res = process.extract(_norm(descripcion), nombres, scorer=fuzz.token_set_ratio,
-                          limit=n, score_cutoff=SCORE_MINIMO)
-    return [(productos[i]["sku"], productos[i]["nombre"], int(round(s))) for _, s, i in res]
+                          limit=50, score_cutoff=SCORE_MINIMO)
+    out = []
+    for _, s, i in res:
+        tokens = set()
+        for t in nombres[i].replace("/", " ").replace("-", " ").split():
+            tokens |= _formas(t)
+        if clave and not (clave & tokens):
+            continue
+        out.append((productos[i]["sku"], productos[i]["nombre"], int(round(s))))
+        if len(out) == n:
+            break
+    return out
 
 
 def _fmt(dt: datetime | None) -> str:
@@ -137,22 +200,32 @@ def _fmt(dt: datetime | None) -> str:
 
 def filas_llamado(llamado: dict, codigos: dict[str, str], productos_por_sku: dict[str, dict],
                   productos: list[dict], ahora: datetime) -> list[dict]:
-    """Una fila por renglón con código nuestro. Llamado ya cerrado → []."""
+    """Una fila por renglón con código nuestro, más los renglones con un
+    código fuera de la lista cuyo artículo se parece mucho a uno nuestro
+    (la lista salió de 2,5 meses de llamados y no tiene todo). Llamado ya
+    cerrado → []."""
     if llamado["cierre"] is not None and llamado["cierre"] < ahora:
         return []
     filas = []
     for it in llamado["items"]:
-        rubro = codigos.get(it["codigo"] or "")
-        if rubro is None:
-            continue
         notas = []
+        rubro = codigos.get(it["codigo"] or "")
         cand = candidatos(it["descripcion"], productos)
+        if rubro is None:
+            if not cand or cand[0][2] < SCORE_CODIGO_NUEVO \
+                    or not es_codigo_nuevo_nuestro(it["descripcion"], cand[0][1]):
+                continue
+            rubro = RUBRO_CODIGO_NUEVO
+            notas.append("código nuevo: revisar y, si es nuestro, sumarlo a la lista")
         sku1, nom1, sc1 = cand[0] if cand else ("", "", "")
         p = productos_por_sku.get(sku1) if sku1 else None
         if not cand:
             notas.append("sin candidato en el catálogo")
         elif sc1 < SCORE_SEGURO:
-            notas.append("candidato dudoso: revisar")
+            # Con un candidato dudoso, su stock y precio serían datos de OTRO
+            # producto: un "no alcanza" falso invita a descartar el renglón.
+            notas.append("candidato dudoso: revisar (sin stock ni precio hasta confirmar)")
+            p = None
         stock = p.get("stock") if p else None
         precio = p.get("precio") if p else None
         if p and (precio is None or precio <= PRECIO_MINIMO):

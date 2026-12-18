@@ -62,6 +62,8 @@ PRODUCTOS = [
     {"sku": "CA-20", "nombre": "CINTA AISLADORA 3M 20MTS NEGRA", "precio": 50.0, "stock": 30.0},
     {"sku": "SIL-N", "nombre": "SILICONA NEUTRA TRANSPARENTE 280ML", "precio": 120.0, "stock": 5.0},
     {"sku": "NEU-1", "nombre": "NEUMATICO PARA CARRETILLA", "precio": 0.01, "stock": 30.0},
+    {"sku": "LIJ-1", "nombre": "LIJADORA ROTO ORBITAL GEX 125", "precio": 4353.0, "stock": 0.0},
+    {"sku": "MEC-1", "nombre": "SET 34 PIEZAS MECHAS Y PUNTAS", "precio": 482.0, "stock": 0.0},
 ]
 AHORA = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
 
@@ -181,6 +183,31 @@ def test_candidato_dudoso_se_marca():
     f = _filas(_con_codigo("1968", descripcion="CINTA DE TELA ADHESIVA NEGRA"))[0]
     assert f["score_1"] < L.SCORE_SEGURO
     assert "revisar" in f["notas"]
+    assert f["stock_sku_1"] == "" and f["precio_lista_sin_iva"] == "" and f["alcanza"] == "?"
     f = _filas(_con_codigo("1968", descripcion="CINTA AISLADORA"))[0]
     assert f["score_1"] >= L.SCORE_SEGURO
     assert "revisar" not in f["notas"]
+
+
+def test_sustantivo_no_confunde_lija_con_lijadora():
+    assert all(sku != "LIJ-1" for sku, _, _ in L.candidatos("LIJA PARA LIJADORA ORBITAL", PRODUCTOS))
+
+
+def test_sustantivo_plural():
+    assert L.candidatos("JUEGO DE MECHAS", PRODUCTOS)[0][0] == "MEC-1"
+
+
+def test_codigo_nuevo_entra_si_se_parece_mucho():
+    filas = _filas(_con_codigo("777", descripcion="CINTA AISLADORA"))
+    assert len(filas) == 1
+    assert filas[0]["rubro"] == L.RUBRO_CODIGO_NUEVO
+    assert "código nuevo" in filas[0]["notas"]
+    assert _filas(_con_codigo("777", descripcion="LADRILLO DE CAMPO")) == []
+
+
+def test_codigo_nuevo_regla_estricta():
+    assert L.es_codigo_nuevo_nuestro("CAJA PARA HERRAMIENTAS", "CAJA DE HERRAMIENTAS TOOL BOX")
+    assert L.es_codigo_nuevo_nuestro("MOCHILA", "MOCHILA PORTA HERRAMIENTAS BULIT 35CM")
+    assert not L.es_codigo_nuevo_nuestro("ALGODON", "GUANTE SIN COSTURA ALGODON MOTEADO")
+    assert not L.es_codigo_nuevo_nuestro("VASO", "PORTA VASO AQUALAF DE METAL CROMADO")
+    assert not L.es_codigo_nuevo_nuestro("MEDIDOR DE PH", "MEDIDOR LÁSER DE 30 M GLM 30-23")

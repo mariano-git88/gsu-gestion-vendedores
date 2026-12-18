@@ -1,7 +1,7 @@
 """Licitaciones del Estado: corrida diaria.
 
 Uso (desde la raíz del repo, usa .streamlit/secrets.toml):
-    .venv/bin/python scripts/licitaciones_diario.py [--dias 3] [--seco]
+    .venv/bin/python scripts/licitaciones_diario.py [--dias 7] [--seco]
 
 Lee los llamados publicados en ARCE en los últimos `--dias` días, se queda
 con los renglones de artículos que vende GSU (licitaciones_codigos.csv),
@@ -74,7 +74,7 @@ def _productos(sec: dict) -> list[dict]:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--dias", type=int, default=3)
+    ap.add_argument("--dias", type=int, default=7)  # sobra margen: repetir no duplica
     ap.add_argument("--seco", action="store_true")
     a = ap.parse_args(argv)
 
