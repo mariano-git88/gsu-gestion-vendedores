@@ -15,12 +15,15 @@ import csv
 import unicodedata
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 from rapidfuzz import fuzz, process
 
 UTC = timezone.utc
+UY = ZoneInfo("America/Montevideo")
 SCORE_MINIMO = 50
+SCORE_SEGURO = 80   # debajo de esto el SKU candidato lo revisa una persona o el agente
 PRECIO_MINIMO = 1.0   # las altas nuevas se cargan a $0,01: eso es "sin precio"
 
 COLUMNAS = [
@@ -39,8 +42,8 @@ URL_LLAMADO = "https://www.comprasestatales.gub.uy/consultas/detalle/id/{id}"
 def parse_rss(xml: str) -> list[dict]:
     """Ítems `tender` (llamado nuevo) del RSS de ARCE.
 
-    El pubDate viene sin zona ("Thu, 17 Dec 2026 14:20:11") y coincide con
-    el `publishedDate` UTC del release, así que se toma como UTC.
+    El pubDate viene sin zona ("Thu, 17 Dec 2026 14:20:11") y es hora de
+    Uruguay (la web del llamado muestra "Publicación: 17/12/2026 14:20hs").
     """
     raiz = ET.fromstring(xml)
     out = []
@@ -49,19 +52,24 @@ def parse_rss(xml: str) -> list[dict]:
             continue
         url = (it.findtext("link") or "").strip().replace("http://", "https://", 1)
         pub = datetime.strptime((it.findtext("pubDate") or "").strip(),
-                                "%a, %d %b %Y %H:%M:%S").replace(tzinfo=UTC)
+                                "%a, %d %b %Y %H:%M:%S").replace(tzinfo=UY)
         out.append({"release_id": (it.findtext("guid") or "").strip(),
                     "url": url, "pub": pub, "categoria": "tender"})
     return out
 
 
 def _fecha(iso: str | None) -> datetime | None:
+    """OJO: ARCE pone "Z" pero la hora es de URUGUAY, no UTC. Verificado el
+    18/12/2026: el llamado 1396264 trae endDate "2026-12-21T10:00:00Z" y su
+    página dice "Recepción de ofertas hasta: 21/12/2026 10:00hs". Leerlo
+    como UTC adelantaba todos los cierres 3 horas."""
     if not iso:
         return None
     try:
-        return datetime.fromisoformat(iso.replace("Z", "+00:00"))
+        d = datetime.fromisoformat(iso.rstrip("Z").split("+")[0])
     except ValueError:
         return None
+    return d.replace(tzinfo=UY)
 
 
 def _num(v) -> float | None:
@@ -123,7 +131,8 @@ def candidatos(descripcion: str, productos: list[dict], n: int = 3) -> list[tupl
 
 
 def _fmt(dt: datetime | None) -> str:
-    return dt.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC") if dt else ""
+    """Hora de Uruguay: es la que figura en el pliego y la que se lee."""
+    return dt.astimezone(UY).strftime("%Y-%m-%d %H:%M") if dt else ""
 
 
 def filas_llamado(llamado: dict, codigos: dict[str, str], productos_por_sku: dict[str, dict],
@@ -142,6 +151,8 @@ def filas_llamado(llamado: dict, codigos: dict[str, str], productos_por_sku: dic
         p = productos_por_sku.get(sku1) if sku1 else None
         if not cand:
             notas.append("sin candidato en el catálogo")
+        elif sc1 < SCORE_SEGURO:
+            notas.append("candidato dudoso: revisar")
         stock = p.get("stock") if p else None
         precio = p.get("precio") if p else None
         if p and (precio is None or precio <= PRECIO_MINIMO):
@@ -154,7 +165,7 @@ def filas_llamado(llamado: dict, codigos: dict[str, str], productos_por_sku: dic
             alcanza = "sí" if stock >= cant else "no"
         filas.append({
             "clave": f'{llamado["id"]}|{it["renglon"]}',
-            "fecha_detectado": ahora.astimezone(UTC).strftime("%Y-%m-%d"),
+            "fecha_detectado": ahora.astimezone(UY).strftime("%Y-%m-%d"),
             "cierre": _fmt(llamado["cierre"]),
             "organismo": llamado["organismo"],
             "llamado": llamado["titulo"],

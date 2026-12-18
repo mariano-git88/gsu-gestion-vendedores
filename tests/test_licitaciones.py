@@ -29,7 +29,7 @@ def test_rss_solo_tender_y_https():
     r = res[0]
     assert r["release_id"] == "llamado-1396264"
     assert r["url"] == "https://www.comprasestatales.gub.uy/ocds/release/llamado-1396264"
-    assert r["pub"] == datetime(2026, 12, 17, 14, 20, 11, tzinfo=UTC)
+    assert r["pub"] == datetime(2026, 12, 17, 14, 20, 11, tzinfo=L.UY)
 
 
 def test_llamado_campos():
@@ -37,7 +37,8 @@ def test_llamado_campos():
     assert ll["id"] == "1396264"
     assert ll["titulo"] == "Compra Directa 130/2026"
     assert ll["organismo"] == "Intendencia de Río Negro"
-    assert ll["cierre"] == datetime(2026, 12, 21, 10, 0, tzinfo=UTC)
+    # El feed dice 10:00Z, pero la web dice "hasta 21/12/2026 10:00hs": es hora UY.
+    assert ll["cierre"] == datetime(2026, 12, 21, 10, 0, tzinfo=L.UY)
     assert ll["url_pliego"] == "http://www.comprasestatales.gub.uy/Pliegos/pedido_1396264.docx"
     assert len(ll["items"]) == 4
     assert ll["items"][0]["codigo"] == "73469"
@@ -85,6 +86,7 @@ def test_filtra_por_codigo():
     f = filas[0]
     assert f["clave"] == "1396264|3"
     assert f["rubro"] == "Cintas"
+    assert f["cierre"] == "2026-12-21 10:00"   # tal cual la web del llamado
     assert f["estado"] == "Nueva"
     assert list(f) == L.COLUMNAS
 
@@ -153,3 +155,32 @@ def test_filas_nuevas_no_duplica():
     filas[1]["clave"] = "2|1"
     nuevas = L.filas_nuevas(filas, {r[0] for r in ws.get_all_values()[1:]})
     assert [f["clave"] for f in nuevas] == ["2|1"]
+
+
+def test_append_licitaciones_cero_no_es_vacio(monkeypatch):
+    import gsheets
+    ws = _WsFalso([L.COLUMNAS])
+    monkeypatch.setattr(gsheets, "_abrir_tab_log", lambda *a, **k: ws)
+    f = dict.fromkeys(L.COLUMNAS, "")
+    f.update(clave="9|1", stock_sku_1=0, cantidad=24.0)
+    assert gsheets.append_licitaciones({}, [f]) == 1
+    fila = ws.agregadas[0]
+    assert fila[0] == "9|1"
+    assert fila[L.COLUMNAS.index("stock_sku_1")] == "0"
+    assert fila[L.COLUMNAS.index("precio_oferta")] == ""
+
+
+def test_read_claves(monkeypatch):
+    import gsheets
+    ws = _WsFalso([L.COLUMNAS, ["1|1"] + [""] * 25, ["2|3"] + [""] * 25])
+    monkeypatch.setattr(gsheets, "_abrir_tab_log", lambda *a, **k: ws)
+    assert gsheets.read_claves_licitaciones({}) == {"1|1", "2|3"}
+
+
+def test_candidato_dudoso_se_marca():
+    f = _filas(_con_codigo("1968", descripcion="CINTA DE TELA ADHESIVA NEGRA"))[0]
+    assert f["score_1"] < L.SCORE_SEGURO
+    assert "revisar" in f["notas"]
+    f = _filas(_con_codigo("1968", descripcion="CINTA AISLADORA"))[0]
+    assert f["score_1"] >= L.SCORE_SEGURO
+    assert "revisar" not in f["notas"]

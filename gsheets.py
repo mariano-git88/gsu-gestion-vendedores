@@ -1405,3 +1405,36 @@ def read_cuotas(gsheets_section: dict) -> pd.DataFrame:
     for c in ("id_comprobante", "numero", "id_cliente"):
         df[c] = df[c].astype(str).str.strip()
     return df
+
+
+# =====================================================================
+# Licitaciones del Estado (ARCE) — ver licitaciones.py
+# =====================================================================
+
+TAB_LICITACIONES = "licitaciones"
+
+
+def _celda(v) -> str:
+    """Como str(), pero un 0 sigue siendo "0" (stock cero ≠ dato faltante)."""
+    return "" if v is None or v == "" else str(v)
+
+
+def read_claves_licitaciones(gsheets_section: dict) -> set[str]:
+    """Claves (`id_llamado|renglon`) ya cargadas en la tab `licitaciones`."""
+    from licitaciones import COLUMNAS
+    ws = _abrir_tab_log(gsheets_section, TAB_LICITACIONES, COLUMNAS)
+    col = reintentar_lectura(lambda: ws.col_values(1))
+    return {c.strip() for c in col[1:] if c.strip()}
+
+
+def append_licitaciones(gsheets_section: dict, filas: list[dict]) -> int:
+    """Apenda oportunidades nuevas. Append-only: nunca reescribe una fila,
+    así el estado/precio que cargó una persona no se pisa. El caller filtra
+    antes las claves existentes (`licitaciones.filas_nuevas`)."""
+    if not filas:
+        return 0
+    from licitaciones import COLUMNAS
+    ws = _abrir_tab_log(gsheets_section, TAB_LICITACIONES, COLUMNAS)
+    rows = [[_celda(f.get(c)) for c in COLUMNAS] for f in filas]
+    _append_sin_duplicar(ws, rows)
+    return len(rows)
