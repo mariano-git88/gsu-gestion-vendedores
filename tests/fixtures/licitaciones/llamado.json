@@ -1,0 +1,130 @@
+{
+    "uri": "http://www.comprasestatales.gub.uy/ocds/release/llamado-1396264",
+    "version": "1.1",
+    "publishedDate": "2026-12-17T14:20:11Z",
+    "publisher": {
+        "name": "Agencia Reguladora de Compras Estatales"
+    },
+	"license": "https://www.gub.uy/agencia-reguladora-compras-estatales/datos-y-estadisticas/datos/licencia-datos-abiertos",
+	"publicationPolicy": "https://www.gub.uy/agencia-reguladora-compras-estatales/politicas-y-gestion/politica-publicacion-para-estandar-open-contracting",
+    "releases": [
+        {
+            "ocid": "ocds-yfs5dr-1396264",
+            "id": "llamado-1396264",
+            "date": "2026-12-17T14:20:11Z",
+            "tag": [
+                "tender"
+            ],
+            "language": "es",
+            "initiationType": "tender",
+            "parties":[
+                                {
+                    "id": "90-1",
+                    "name": "Intendencia de R\u00EDo Negro",
+                    "identifier": {
+                        "id": "90-1",
+                        "legalName": "Intendencia de R\u00EDo Negro"
+                    },
+                    "contactPoint": {
+                        "name": "LUIS APARICIO CEBALLOS BRANCA",
+                        "email": "luis.ceballos@rionegro.gub.uy",
+                        "telephone": "1935 int. 1441-098684002",
+                        "faxNumber": "1935 int. 1441-098684002"
+                    },
+                    "roles": ["procuringEntity"]
+                }
+                                            ],
+            "buyer": {
+                "name": "Intendencia de R\u00EDo Negro",
+                "id": "90-1"
+            },
+            "tender": {
+                "id": "1396264",
+                "title": "Compra Directa 130/2026",
+                "description": "4 Cubiertas 1000X 20 Super Traccion Radial\n4 Cubiertas 295-80 R 22.5 Direccional Transporte\n24 Cubiertas 295-80 R 22.5 Super Traccion Radial\n4 Cubiertas 205\/75 R17.5 Traccion",
+                "status": "active",
+                "procuringEntity":{
+                    "name": "Intendencia de R\u00EDo Negro",
+                    "id" : "90-1"
+                },
+                "items": [
+                                            {
+                            "id": "1",
+                            "description": "NEUMATICO PARA OMNIBUS Y CAMIONES",
+                            "classification": {
+                                "id": "73469",
+                                "description": "NEUMATICO PARA OMNIBUS Y CAMIONES"
+                            },
+                            "quantity": 4,
+                            "unit": {
+                                "name": "UNIDAD",
+                                "id": "22"
+                            }
+                        }
+                                                ,
+                                                                    {
+                            "id": "2",
+                            "description": "NEUMATICO PARA OMNIBUS Y CAMIONES",
+                            "classification": {
+                                "id": "73469",
+                                "description": "NEUMATICO PARA OMNIBUS Y CAMIONES"
+                            },
+                            "quantity": 4,
+                            "unit": {
+                                "name": "UNIDAD",
+                                "id": "22"
+                            }
+                        }
+                                                ,
+                                                                    {
+                            "id": "3",
+                            "description": "NEUMATICO PARA OMNIBUS Y CAMIONES",
+                            "classification": {
+                                "id": "73469",
+                                "description": "NEUMATICO PARA OMNIBUS Y CAMIONES"
+                            },
+                            "quantity": 24,
+                            "unit": {
+                                "name": "UNIDAD",
+                                "id": "22"
+                            }
+                        }
+                                                ,
+                                                                    {
+                            "id": "4",
+                            "description": "NEUMATICO PARA OMNIBUS Y CAMIONES",
+                            "classification": {
+                                "id": "73469",
+                                "description": "NEUMATICO PARA OMNIBUS Y CAMIONES"
+                            },
+                            "quantity": 4,
+                            "unit": {
+                                "name": "UNIDAD",
+                                "id": "22"
+                            }
+                        }
+                                                            ],
+                "procurementMethod": "open",
+                "procurementMethodDetails": "Compra Directa",
+                "submissionMethod": ["electronicSubmission"],
+				                "tenderPeriod":{
+                    "startDate":
+                        "2026-12-17T14:20:11Z",
+                    "endDate":
+                        "2026-12-21T10:00:00Z"
+                },
+				                "hasEnquiries": false
+		                            ,"documents": [
+                        {
+                            "id": "pliego-1396264",
+                            "documentType": "biddingDocuments",
+                            "url": "http://www.comprasestatales.gub.uy/Pliegos/pedido_1396264.docx",
+                            "datePublished": "2026-12-17T14:20:11Z",
+                            "format": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                            "language": "es"
+                        }
+                    ]
+		                    }
+        }
+    ]
+}

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<rss version="2.0">
+    <channel>
+        <title>Consulta de releases OCDS</title>
+        <link>http://www.comprasestatales.gub.uy/ocds/rss</link>
+        <pubDate>Thu, 17 Dec 2026 14:51:01</pubDate>
+        <generator>Agencia Reguladora de Compras Estatales</generator>
+                    <item>
+                <title>id_compra:1396264,release_id:llamado-1396264</title>
+                <pubDate>Thu, 17 Dec 2026 14:20:11</pubDate>
+                <link>http://www.comprasestatales.gub.uy/ocds/release/llamado-1396264</link>
+                <guid>llamado-1396264</guid>
+                <category>tender</category>
+            </item>
+                    <item>
+                <title>id_compra:1392733,release_id:adjudicacion-1392733</title>
+                <pubDate>Thu, 17 Dec 2026 14:45:08</pubDate>
+                <link>http://www.comprasestatales.gub.uy/ocds/release/adjudicacion-1392733</link>
+                <guid>adjudicacion-1392733</guid>
+                <category>award</category>
+            </item>
+    </channel>
+</rss>
