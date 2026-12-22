@@ -63,7 +63,7 @@ GSU incorpora la venta "en caliente": el vendedor sale del depósito con mercade
 
 ### 5.1 Roles y acceso
 - **Vendedor:** entra a la app con su usuario y clave **de la app**. No conoce la contraseña de Contabilium.
-- **Usuario de Contabilium por vendedor:** creado aparte por GSU (decisión de Mariano, 15/12), solo para la herramienta. Usuario y contraseña quedan en los secrets de la app. Requisitos: permiso para crear remitos (y lo mínimo para eso), **sin verificación en dos pasos**. El e-Remito se emite con la sesión web de ese usuario.
+- **Un solo usuario de Contabilium para la herramienta** (Mariano, 17-18/12; reemplaza "uno por vendedor"): exclusivo si el plan lo permite sin costo; si no, **op@ (231)**, sujeto a que la primera prueba confirme que dos sesiones simultáneas del mismo usuario no se desconectan. Usuario y contraseña en los secrets de la app; sin verificación en dos pasos. El nombre del vendedor va en las observaciones del remito (sale en el PDF) y en `vc_remitos`. Emisión serializada (de a un remito por vez). Si es op@: acordar que nadie cambie la contraseña sin avisar.
 - **Dayana:** pantalla de carga/devolución y control.
 - **Oficina (Valeria):** cola de facturación y alertas.
 - La orden y la factura se crean con la API (credenciales de siempre), con `IDVendedor` = vendedor de cartera del cliente, igual que la app de pedidos.
@@ -156,5 +156,5 @@ Google Sheet existente del proyecto (patrón de `gsheets.py`: append reintentabl
 
 ## 9. Pendientes fuera del código
 - Anulación de los e-Remitos de prueba: consultar al contador.
-- Crear los usuarios de Contabilium por vendedor (permisos, sin 2FA, costo por usuario).
+- Usuario para la herramienta: confirmar si el plan trae uno libre; si no, op@ + prueba de sesiones simultáneas (primera prueba de la sección 8).
 - Crear los depósitos por vendedor en Contabilium.
